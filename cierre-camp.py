@@ -4,8 +4,262 @@ import plotly.graph_objects as go
 import plotly.express as px
 import requests
 import base64
-from io import StringIO
+from io import StringIO, BytesIO
 from datetime import datetime
+
+# =============================================================
+# PDF nativo: ReportLab + gráficos vectoriales/raster de datos.
+# No depende de imprimir la pantalla ni de Kaleido.
+# =============================================================
+def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
+                      calidad, agro, observaciones=None):
+    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer,
+                                    Table, TableStyle, PageBreak, KeepTogether,
+                                    Image, HRFlowable, CondPageBreak)
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from xml.sax.saxutils import escape
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from pathlib import Path
+
+    obs = observaciones or {}
+    buffer = BytesIO()
+    width, height = A4
+    green = colors.HexColor('#236A36')
+    pale = colors.HexColor('#EAF4EC')
+    ink = colors.HexColor('#23372B')
+    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=42,
+                            leftMargin=42, topMargin=58, bottomMargin=48,
+                            title='Cierre de Campaña', author='Conci')
+    available = width - 84
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='CampTitle', fontName='Helvetica-Bold',
+                              fontSize=19, leading=24, textColor=green, spaceAfter=12))
+    styles.add(ParagraphStyle(name='CampSection', fontName='Helvetica-Bold',
+                              fontSize=12, leading=17, textColor=green,
+                              spaceBefore=13, spaceAfter=9, keepWithNext=True))
+    styles.add(ParagraphStyle(name='CampSub', fontName='Helvetica-Bold',
+                              fontSize=9.4, leading=13, textColor=ink,
+                              spaceBefore=9, spaceAfter=6, keepWithNext=True))
+    styles.add(ParagraphStyle(name='CampText', fontName='Helvetica',
+                              fontSize=8.5, leading=12, textColor=ink, spaceAfter=5))
+    styles.add(ParagraphStyle(name='CampSmall', fontName='Helvetica',
+                              fontSize=7.7, leading=10.5, textColor=ink))
+    styles.add(ParagraphStyle(name='CampHeader', fontName='Helvetica-Bold',
+                              fontSize=8, leading=11, textColor=colors.white))
+    story = []
+    def P(v, style='CampText'):
+        return Paragraph(escape(str(v)).replace('\n','<br/>'), styles[style])
+    def section(t): story.append(P(t, 'CampSection'))
+    def note(key):
+        if obs.get(key, '').strip():
+            story.append(P('Observaciones: ' + obs[key].strip()))
+    def safe(row, name, default='N/D'):
+        v=row.get(name,default)
+        return default if pd.isna(v) else v
+    def number(v):
+        try:
+            n=float(str(v).replace('%','').replace(',','.'))
+            return n if np.isfinite(n) else 0.0
+        except (TypeError,ValueError): return 0.0
+    def metric_table(rows, col_widths=None):
+        data=[[P(a,'CampSmall'), P(b,'CampSmall')] for a,b in rows]
+        t=Table(data,colWidths=col_widths or [available*.53,available*.47],hAlign='LEFT')
+        t.setStyle(TableStyle([
+            ('BACKGROUND',(0,0),(-1,-1),pale),
+            ('ROWBACKGROUNDS',(0,0),(-1,-1),[pale,colors.white]),
+            ('VALIGN',(0,0),(-1,-1),'MIDDLE'),
+            ('LEFTPADDING',(0,0),(-1,-1),10),
+            ('RIGHTPADDING',(0,0),(-1,-1),10),
+            ('TOPPADDING',(0,0),(-1,-1),7),
+            ('BOTTOMPADDING',(0,0),(-1,-1),7),
+            ('LINEBELOW',(0,-1),(-1,-1),.6,colors.HexColor('#C4D8C8')),
+        ]))
+        return t
+    def chart(fig, w=available, h=235):
+        out=BytesIO()
+        fig.savefig(out,format='png',dpi=145,bbox_inches='tight',facecolor='white')
+        plt.close(fig)
+        out.seek(0)
+        return Image(out,width=w,height=h,kind='proportional',hAlign='CENTER')
+    def bars(title, names, values, ylabel='', goal=None, horizontal=False, h=225):
+        fig,ax=plt.subplots(figsize=(8,3.5))
+        vals=[number(v) for v in values]
+        names=[str(n)[:24] for n in names]
+        if horizontal:
+            ax.barh(names,vals,color='#367C2B')
+            ax.invert_yaxis()
+            for i,v in enumerate(vals): ax.text(v,i,f' {v:.1f}',va='center',fontsize=7)
+            ax.set_xlim(0,max(vals+[1])*1.22)
+            ax.set_xlabel(ylabel)
+        else:
+            ax.bar(range(len(vals)),vals,color='#367C2B')
+            ax.set_xticks(range(len(vals)),names,rotation=25,ha='right',fontsize=7)
+            ax.set_ylabel(ylabel)
+            ax.set_ylim(0,max(vals+[1]+([goal] if goal else []))*1.2)
+            if goal is not None: ax.axhline(goal,color='#D35A42',linestyle='--',linewidth=1)
+        ax.set_title(title,fontsize=10,color='#20592D')
+        ax.grid(axis='y' if not horizontal else 'x',alpha=.15)
+        fig.tight_layout()
+        return chart(fig,h=h)
+    def tech_chart(data, names, keys, title, goal):
+        fig,ax=plt.subplots(figsize=(8.3,4.0))
+        count=len(data)
+        x=np.arange(count)
+        bw=.78/max(1,len(keys))
+        palette=['#367C2B','#E0B61D','#77B66C','#1C5731','#94CF95']
+        for j,(label,key) in enumerate(keys):
+            vals=[number(r.get(key,0)) for _,r in data.iterrows()]
+            ax.bar(x-.39+(j+.5)*bw,vals,width=bw,label=label,color=palette[j%len(palette)])
+        ax.axhline(goal,color='#C94640',linestyle='--',linewidth=1,label=f'Objetivo {goal}%')
+        ax.set_ylim(0,115)
+        ax.set_xticks(x,[str(v)[:15] for v in names],rotation=25,ha='right',fontsize=7)
+        ax.set_ylabel('Uso (%)')
+        ax.set_title(title,fontsize=11,color='#20592D')
+        ax.legend(fontsize=6.6,ncol=3,loc='upper center',bbox_to_anchor=(.5,1.01))
+        ax.grid(axis='y',alpha=.15)
+        fig.tight_layout()
+        return chart(fig,h=245)
+    def header_footer(canvas, document):
+        canvas.saveState()
+        canvas.setStrokeColor(colors.HexColor('#D7E5DA'))
+        canvas.line(42,height-37,width-42,height-37)
+        canvas.setFont('Helvetica-Bold',8)
+        canvas.setFillColor(green)
+        canvas.drawString(42,height-29,'CONCI  |  CIERRE DE CAMPAÑA')
+        canvas.setFont('Helvetica',7)
+        canvas.setFillColor(ink)
+        canvas.drawRightString(width-42,26,f'Página {document.page}')
+        canvas.drawString(42,26,'Reporte técnico | Operations Center')
+        canvas.restoreState()
+    story.append(P('Cierre de Campaña','CampTitle'))
+    story.append(metric_table([('Cliente / organización',cliente),
+                               ('Período analizado',f'{fecha_inicio} al {fecha_fin}')]))
+    # PERFORMANCE: crece tantas páginas como requiera la cantidad de equipos.
+    if performance is not None and not performance.empty:
+        section('1. Performance de maquinaria')
+        story.append(P(f'{len(performance)} registro(s) de máquinas seleccionadas.'))
+        for _,r in performance.iterrows():
+            name=safe(r,'Máquina')
+            model=safe(r,'Modelo')
+            serial=safe(r,'Número de serie de la máquina')
+            work=number(safe(r,'Combustible consumido Trabajo (l)',0))
+            idle=number(safe(r,'Combustible consumido Ralentí (l)',0))
+            transit=number(safe(r,'Combustible consumido Transporte (l)',0))
+            fuel=work+idle+transit
+            load=number(safe(r,'Factor de carga prom del motor En funcionamiento (%)',0))
+            if 0 < load <= 1: load *= 100
+            rows=[('Modelo / serie',f'{model} | {serial}'),
+                  ('Horas de motor en período',f"{number(safe(r,'Horas de trabajo del motor Período (h)',0)):,.1f} h"),
+                  ('Horas de motor vida útil',f"{number(safe(r,'Horas de trabajo del motor Vida útil (h)',0)):,.1f} h"),
+                  ('Emisiones de combustible',f"{number(safe(r,'Emisiones de combustible Período (kg CO2e)',0)):,.0f} kg CO2e"),
+                  ('Factor de carga del motor',f'{load:.1f}%'),
+                  ('Combustible trabajo / ralentí / transporte',f'{work:,.1f} / {idle:,.1f} / {transit:,.1f} L'),
+                  ('Combustible total (3 modos)',f'{fuel:,.1f} L'),
+                  ('Tiempo soja / maíz',f"{number(safe(r,'Tiempo en soja (h)',0)):.1f} / {number(safe(r,'Tiempo en maíz (h)',0)):.1f} h")]
+            story.append(KeepTogether([P(f'Equipo: {name}','CampSub'),metric_table(rows),Spacer(1,9)]))
+        note('performance')
+        # Page 2 begins with technology bar charts after however many equipment pages.
+        story.append(PageBreak())
+        section('2. Eficiencia operativa y tecnologías')
+        machines=performance['Máquina'].astype(str).tolist()
+        guided=[('AutoTrac','AutoTrac™ Activo (%)'),('AutoPath','AutoPath™ Activo (%)'),
+                ('iTEC','Automatización de maniobras AutoTrac™ Activo (%)'),
+                ('Machine Sync','John Deere Machine Sync Vehículo guía activo (%)')]
+        harvesting=[('ATA','Active Terrain Adjustment™ Activado (%)'),
+                    ('ActiveYield','ActiveYield™ Activado (%)'),
+                    ('Harvest Smart','Harvest Smart Activado (%)'),
+                    ('Auto Maintain','Auto Maintain Activado (%)'),
+                    ('Velocidad','Automatización de la velocidad de avance Activo (%)')]
+        story.append(tech_chart(performance,machines,guided,'Tecnologías de guiado',60))
+        note('guiado')
+        story.append(CondPageBreak(270))
+        story.append(tech_chart(performance,machines,harvesting,'Tecnologías de cosecha',80))
+        note('tecnologias')
+    if calidad:
+        if performance is not None and not performance.empty:
+            story.append(PageBreak())
+        section('3. Calidad de registro')
+        avg=sum(calidad.values())/len(calidad)
+        story.append(P(f'Calidad digital general: {avg:.1f}%','CampSub'))
+        story.append(metric_table([(k,f'{v:.1f}%') for k,v in calidad.items()]))
+        story.append(Spacer(1,12))
+        story.append(bars('Cumplimiento por indicador',list(calidad),list(calidad.values()),
+                          'Porcentaje (%)',horizontal=True,h=235))
+        note('calidad')
+    if agro is not None and not agro.empty and 'Tipo de cultivo' in agro.columns:
+        # Cada cultivo arranca una página, con gráficos que fluyen sin recortes.
+        for cultivo, crop in agro.groupby('Tipo de cultivo',dropna=True):
+            if len(story) > 2:
+                story.append(PageBreak())
+            section(f'Análisis agronómico | {cultivo}')
+            area=pd.to_numeric(crop.get('Superficie cosechada',pd.Series(dtype=float)),errors='coerce').fillna(0).sum()
+            yields=pd.to_numeric(crop.get('Rendimiento en seco',pd.Series(dtype=float)),errors='coerce')
+            avg_yield=yields[yields>0].mean() if (yields>0).any() else 0
+            production=(pd.to_numeric(crop['Rendimiento seco total'],errors='coerce').fillna(0).sum()
+                        if 'Rendimiento seco total' in crop else area*avg_yield)
+            story.append(metric_table([('Superficie cosechada',f'{area:,.1f} ha'),
+                                       ('Rendimiento promedio',f'{avg_yield:.2f} t/ha'),
+                                       ('Producción total',f'{production:,.1f} t')]))
+            if 'Nombre de máquina' in crop:
+                by_machine=crop.groupby('Nombre de máquina')
+                agg=by_machine['Superficie cosechada'].sum()
+                story.append(Spacer(1,10))
+                story.append(bars('Superficie por equipo',agg.index,agg.values,'ha',h=200))
+                for key,title,unit in [('Velocidad de trabajo','Velocidad promedio','km/h'),
+                    ('Consumo de combustible por unidad de superficie','Consumo de combustible','L/ha'),
+                    ('Productividad_th','Productividad horaria','t/h')]:
+                    real_key=key
+                    if key=='Productividad_th' and key not in crop and 'Productividad' in crop:
+                        real_key='Productividad'
+                    if real_key in crop:
+                        data=crop.assign(_valor=pd.to_numeric(crop[real_key],errors='coerce'))
+                        data=data[data['_valor']>0].groupby('Nombre de máquina')['_valor'].mean()
+                        if not data.empty:
+                            story.append(CondPageBreak(215))
+                            story.append(bars(title,data.index,data.values,unit,h=195))
+            note(f'capacidad_{cultivo}')
+            if 'Fecha_Formateada' in crop and crop['Fecha_Formateada'].notna().any():
+                daily=crop.groupby(crop['Fecha_Formateada'].dt.date)['Superficie cosechada'].sum().sort_index()
+                fig,ax=plt.subplots(figsize=(8,3.2))
+                ax.bar(range(len(daily)),daily.values,color='#93C99B',label='ha diarias')
+                ax.plot(range(len(daily)),daily.cumsum().values,color='#20592D',marker='o',label='ha acumuladas')
+                step=max(1,len(daily)//8)
+                ax.set_xticks(range(0,len(daily),step),[str(x) for x in daily.index[::step]],rotation=35,ha='right',fontsize=7)
+                ax.set_title('Ritmo de cosecha (ha diarias y acumuladas)',fontsize=10)
+                ax.legend(fontsize=7);fig.tight_layout()
+                story.append(CondPageBreak(220));story.append(chart(fig,h=205))
+            if 'Variedades' in crop:
+                var=crop.groupby('Variedades')['Superficie cosechada'].sum().sort_values(ascending=False)
+                if not var.empty and var.sum()>0:
+                    fig,ax=plt.subplots(figsize=(7,3.5))
+                    ax.pie(var.values,labels=[str(v)[:23] for v in var.index],autopct='%1.1f%%',textprops={'fontsize':7})
+                    ax.set_title('Superficie por variedad / híbrido',fontsize=10)
+                    fig.tight_layout()
+                    story.append(CondPageBreak(240));story.append(chart(fig,h=225))
+                if 'Rendimiento en seco' in crop:
+                    valid=crop[pd.to_numeric(crop['Rendimiento en seco'],errors='coerce')>0]
+                    if not valid.empty:
+                        groups=[pd.to_numeric(g['Rendimiento en seco'],errors='coerce').dropna().values
+                                for _,g in valid.groupby('Variedades')]
+                        labels=[str(v)[:18] for v in valid.groupby('Variedades').groups]
+                        if groups:
+                            fig,ax=plt.subplots(figsize=(8,3.2))
+                            ax.boxplot(groups,labels=labels)
+                            ax.tick_params(axis='x',labelrotation=25,labelsize=7)
+                            ax.set_ylabel('t/ha');ax.set_title('Dispersión del rendimiento por variedad',fontsize=10)
+                            fig.tight_layout()
+                            story.append(CondPageBreak(220));story.append(chart(fig,h=205))
+            note(f'variedad_{cultivo}')
+    if len(story)<=2:
+        story.append(P('No hay datos de análisis seleccionados para el período.'))
+    doc.build(story,onFirstPage=header_footer,onLaterPages=header_footer)
+    buffer.seek(0)
+    return buffer.getvalue()
 
 # Configuración de la página
 st.set_page_config(
@@ -93,11 +347,13 @@ def registrar_evento_github(usuario, accion, cliente="N/A"):
                 "sha": sha
             }
 
-            requests.put(url_registro, json=payload, headers=headers, timeout=5)
+            res_put = requests.put(url_registro, json=payload, headers=headers, timeout=10)
+            res_put.raise_for_status()
+            return True
         else:
-            st.error(f"❌ No se pudo encontrar el archivo de registros en GitHub. Código: {res.status_code}")
+            raise RuntimeError(f"No se encontró registro_actividad.csv (HTTP {res.status_code})")
     except Exception as e:
-        st.error(f"💥 Error crítico al intentar escribir log: {str(e)}")
+        raise RuntimeError(f"No se pudo registrar la actividad: {e}") from e
 
 def obtener_organizaciones():
     """Trae la lista de organizaciones desde GitHub. Si falla, usa el archivo local."""
@@ -523,7 +779,7 @@ if activar_performance:
             comentarios = st.text_area(
                 label="Observaciones:",
                 placeholder="Ej: El tiempo en ralentí es elevado ...",
-                height=150
+                height=150, key="obs_performance"
             )        
         st.header("2. Eficiencia de Operación y Tecnologías")
         st.markdown("### Comparativa de Tecnología de Guiado por Equipo")
@@ -585,7 +841,7 @@ if activar_performance:
             comentarios = st.text_area(
                 label="Observaciones:",
                 placeholder="Ej: El uso del autotrac está por debajo del objetivo ...",
-                height=150
+                height=150, key="obs_guiado"
             )       
         st.markdown("### Comparativa de Tecnología de Cosecha por Equipo")
 
@@ -606,7 +862,7 @@ if activar_performance:
             comentarios = st.text_area(
                 label="Observaciones:",
                 placeholder="Ej: La tecnología de avance tiene un buen % de uso ...",
-                height=150
+                height=150, key="obs_cosecha_tec"
             )
 
 # --- DISPLAY SECCIÓN 2: CALIDAD DE REGISTRO ---
@@ -843,14 +1099,74 @@ if agregar_agronómico:
                     comentarios = st.text_area(
                         label="Comentarios:",
                         placeholder="Ej: La variedad que mejor se comportó fue...",
-                        height=150,
+                        height=150, key=f"obs_variedad_{cultivo}",
                     )
 
-# --- SECCIÓN FINALES Y ACCIONES DE EXPORTACIÓN ---
+# --- DESCARGA NATIVA DEL PDF Y REGISTRO AL HACER CLIC ---
+# La vista interactiva permanece intacta. El PDF se compone a partir
+# de los mismos DataFrames y selecciones, sin imprimir el navegador.
+def _registrar_descarga_cierre(cliente):
+    try:
+        registrar_evento_github(
+            st.session_state.usuario,
+            "Exportó Reporte Cierre Cosecha a PDF",
+            cliente=cliente,
+        )
+        st.session_state["resultado_log_cierre"] = "✅ Descarga registrada en GitHub."
+    except Exception as error:
+        st.session_state["resultado_log_cierre"] = f"⚠️ PDF descargable, pero falló el registro: {error}"
 
-# Botón para simular la generación de PDF y disparar el log automático
-if st.button("Generar Reporte PDF", use_container_width=True):
-    # Aquí irá tu lógica para renderizar/descargar el PDF, pero el registro en GitHub ya se ejecuta de inmediato:
-    cliente_informe = razon_social.strip() if razon_social else "No especificado"
-    registrar_evento_github(st.session_state.usuario, "Exportó Reporte Cierre Cosecha a PDF", cliente=cliente_informe)
-    st.success(f"🎉 ¡Reporte registrado con éxito para {cliente_informe}!")
+if st.session_state.get("resultado_log_cierre"):
+    st.info(st.session_state.pop("resultado_log_cierre"))
+
+st.divider()
+st.subheader("📄 Descargar informe de cierre de campaña")
+cliente_pdf = razon_social if razon_social != "Seleccionar Cliente..." else "No especificado"
+if cliente_pdf == "No especificado":
+    st.warning("Seleccioná la razón social para identificar correctamente el informe y el registro.")
+else:
+    try:
+        datos_perf_pdf = (
+            df[df["Máquina"].isin(maquinas_seleccionadas)].copy()
+            if activar_performance and df is not None and maquinas_seleccionadas else None
+        )
+        datos_agro_pdf = (
+            df_agro[df_agro["Superficie cosechada"] >= hectareas_filtro].copy()
+            if agregar_agronómico and df_agro is not None and
+            "Superficie cosechada" in df_agro.columns else None
+        )
+        observaciones_pdf = {
+            "performance": st.session_state.get("obs_performance", ""),
+            "guiado": st.session_state.get("obs_guiado", ""),
+            "tecnologias": st.session_state.get("obs_cosecha_tec", ""),
+            "calidad": st.session_state.get("comentarios_calidad_datos_general", ""),
+        }
+        if datos_agro_pdf is not None and "Tipo de cultivo" in datos_agro_pdf:
+            for cultivo_pdf in datos_agro_pdf["Tipo de cultivo"].dropna().unique():
+                observaciones_pdf[f"variedad_{cultivo_pdf}"] = st.session_state.get(
+                    f"obs_variedad_{cultivo_pdf}", ""
+                )
+                observaciones_pdf[f"capacidad_{cultivo_pdf}"] = st.session_state.get(
+                    f"comentarios_capacidad_{cultivo_pdf}", ""
+                )
+        pdf_bytes = generar_pdf_cierre(
+            cliente_pdf, fecha_inicio, fecha_fin, datos_perf_pdf,
+            calidad_datos if agregar_calidad else None,
+            datos_agro_pdf, observaciones_pdf,
+        )
+        st.download_button(
+            "📥 Descargar informe PDF",
+            data=pdf_bytes,
+            file_name="cierre_campana_" + "".join(
+                c if c.isalnum() or c in "_-" else "_" for c in cliente_pdf
+            )[:65] + ".pdf",
+            mime="application/pdf",
+            type="primary",
+            use_container_width=True,
+            on_click=_registrar_descarga_cierre,
+            args=(cliente_pdf,),
+        )
+    except Exception as error:
+        st.error(f"No se pudo preparar el PDF: {error}")
+        with st.expander("Detalle técnico"):
+            st.exception(error)
