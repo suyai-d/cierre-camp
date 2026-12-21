@@ -1,5 +1,8 @@
 streamlit
 pandas
+numpy
 plotly
-openpyxl
 requests
+openpyxl
+matplotlib
+reportlab
