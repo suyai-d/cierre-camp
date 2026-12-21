@@ -100,12 +100,56 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
             ax.bar(range(len(vals)),vals,color='#367C2B')
             ax.set_xticks(range(len(vals)),names,rotation=25,ha='right',fontsize=7)
             ax.set_ylabel(ylabel)
+            for i,v in enumerate(vals):
+                ax.text(i,v+max(vals+[1])*.025,f'{v:,.1f}',ha='center',va='bottom',fontsize=7)
             ax.set_ylim(0,max(vals+[1]+([goal] if goal else []))*1.2)
             if goal is not None: ax.axhline(goal,color='#D35A42',linestyle='--',linewidth=1)
         ax.set_title(title,fontsize=10,color='#20592D')
         ax.grid(axis='y' if not horizontal else 'x',alpha=.15)
         fig.tight_layout()
         return chart(fig,h=h)
+    def fuel_chart(work, idle, transit):
+        total=work+idle+transit
+        if total <= 0:
+            return P('Sin datos de combustible.')
+        fig,ax=plt.subplots(figsize=(8,1.9))
+        left=0
+        for label,val,color in [('Trabajo',work,'#2ca02c'),('Ralentí',idle,'#ff7f0e'),('Transporte',transit,'#7f7f7f')]:
+            if val > 0:
+                ax.barh([0],[val],left=left,color=color,height=.45,
+                        label=f'{label}: {val:,.0f} L ({val/total*100:.1f}%)')
+                if val/total >= .10:
+                    ax.text(left+val/2,0,f'{val/total*100:.1f}%',ha='center',va='center',
+                            color='white',weight='bold',fontsize=8)
+                left+=val
+        ax.set_xlim(0,total*1.02);ax.set_yticks([])
+        ax.set_xlabel(f'Combustible total: {total:,.1f} L',fontsize=8)
+        ax.legend(loc='upper center',bbox_to_anchor=(.5,1.48),ncol=3,fontsize=7,frameon=False)
+        for spine in ax.spines.values(): spine.set_visible(False)
+        fig.tight_layout()
+        return chart(fig,h=120)
+    def load_gauge(load, model):
+        if load <= 0:
+            return P('Sin datos de factor de carga.')
+        is_s7='S7 ' in str(model).upper()
+        fig,ax=plt.subplots(figsize=(8,1.7))
+        if is_s7:
+            spans=[(0,100,'#c8e6c9')]
+            status='S7: carga eficiente (criterio actual del tablero)'
+        else:
+            spans=[(0,85,'#c8e6c9'),(85,90,'#ffe082'),(90,100,'#ffcdd2')]
+            status=('Carga normal (<85%)' if load<85 else
+                    'Carga moderada (85-90%)' if load<90 else 'Carga crítica (>=90%)')
+        for a,b,c in spans: ax.barh(0,b-a,left=a,height=.34,color=c)
+        ax.axvline(max(0,min(load,100)),color='#174F2A',linewidth=3)
+        ax.text(max(3,min(load,97)),.32,f'{load:.1f}%',ha='center',fontsize=10,weight='bold',color='#174F2A')
+        ax.set_xlim(0,100);ax.set_ylim(-.4,.65);ax.set_yticks([])
+        ax.set_xticks([0,85,90,100] if not is_s7 else [0,25,50,75,100])
+        ax.tick_params(axis='x',labelsize=7)
+        ax.set_title(f'Factor de carga promedio del motor | {status}',fontsize=9,color='#20592D')
+        for spine in ax.spines.values(): spine.set_visible(False)
+        fig.tight_layout()
+        return chart(fig,h=100)
     def tech_chart(data, names, keys, title, goal):
         fig,ax=plt.subplots(figsize=(8.3,4.0))
         count=len(data)
@@ -157,11 +201,15 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
                   ('Horas de motor en período',f"{number(safe(r,'Horas de trabajo del motor Período (h)',0)):,.1f} h"),
                   ('Horas de motor vida útil',f"{number(safe(r,'Horas de trabajo del motor Vida útil (h)',0)):,.1f} h"),
                   ('Emisiones de combustible',f"{number(safe(r,'Emisiones de combustible Período (kg CO2e)',0)):,.0f} kg CO2e"),
-                  ('Factor de carga del motor',f'{load:.1f}%'),
-                  ('Combustible trabajo / ralentí / transporte',f'{work:,.1f} / {idle:,.1f} / {transit:,.1f} L'),
-                  ('Combustible total (3 modos)',f'{fuel:,.1f} L'),
                   ('Tiempo soja / maíz',f"{number(safe(r,'Tiempo en soja (h)',0)):.1f} / {number(safe(r,'Tiempo en maíz (h)',0)):.1f} h")]
-            story.append(KeepTogether([P(f'Equipo: {name}','CampSub'),metric_table(rows),Spacer(1,9)]))
+            story.append(P(f'Equipo: {name}','CampSub'))
+            story.append(metric_table(rows))
+            story.append(Spacer(1,7))
+            story.append(P('Distribución de combustible (litros y porcentaje)','CampSub'))
+            story.append(fuel_chart(work,idle,transit))
+            story.append(Spacer(1,5))
+            story.append(load_gauge(load,model))
+            story.append(Spacer(1,10))
         note('performance')
         # Page 2 begins with technology bar charts after however many equipment pages.
         story.append(PageBreak())
@@ -227,6 +275,10 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
                 daily=crop.groupby(crop['Fecha_Formateada'].dt.date)['Superficie cosechada'].sum().sort_index()
                 fig,ax=plt.subplots(figsize=(8,3.2))
                 ax.bar(range(len(daily)),daily.values,color='#93C99B',label='ha diarias')
+                if len(daily) <= 25:
+                    for i,v in enumerate(daily.values):
+                        ax.annotate(f'{v:,.0f}',(i,v),xytext=(0,3),textcoords='offset points',
+                                    ha='center',fontsize=6)
                 ax.plot(range(len(daily)),daily.cumsum().values,color='#20592D',marker='o',label='ha acumuladas')
                 step=max(1,len(daily)//8)
                 ax.set_xticks(range(0,len(daily),step),[str(x) for x in daily.index[::step]],rotation=35,ha='right',fontsize=7)
