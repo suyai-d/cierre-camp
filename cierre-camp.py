@@ -249,7 +249,7 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
                         labels=[str(v)[:18] for v in valid.groupby('Variedades').groups]
                         if groups:
                             fig,ax=plt.subplots(figsize=(8,3.2))
-                            ax.boxplot(groups,labels=labels)
+                            ax.boxplot(groups,tick_labels=labels)
                             ax.tick_params(axis='x',labelrotation=25,labelsize=7)
                             ax.set_ylabel('t/ha');ax.set_title('Dispersión del rendimiento por variedad',fontsize=10)
                             fig.tight_layout()
