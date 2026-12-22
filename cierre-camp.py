@@ -33,7 +33,7 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
     pale = colors.HexColor('#EAF4EC')
     ink = colors.HexColor('#23372B')
     doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=42,
-                            leftMargin=42, topMargin=58, bottomMargin=48,
+                            leftMargin=42, topMargin=83, bottomMargin=48,
                             title='Cierre de Campaña', author='Conci')
     available = width - 84
     styles = getSampleStyleSheet()
@@ -78,6 +78,35 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
             ('TOPPADDING',(0,0),(-1,-1),7),
             ('BOTTOMPADDING',(0,0),(-1,-1),7),
             ('LINEBELOW',(0,-1),(-1,-1),.6,colors.HexColor('#C4D8C8')),
+        ]))
+        return t
+    class RoundedPanel(Table):
+        def __init__(self, items, fill='#F1F7F2', border='#D7E7DA', padding=12):
+            super().__init__([[items]], colWidths=[available], hAlign='LEFT')
+            self.panel_fill=colors.HexColor(fill)
+            self.panel_border=colors.HexColor(border)
+            self.setStyle(TableStyle([
+                ('LEFTPADDING',(0,0),(-1,-1),padding),
+                ('RIGHTPADDING',(0,0),(-1,-1),padding),
+                ('TOPPADDING',(0,0),(-1,-1),padding),
+                ('BOTTOMPADDING',(0,0),(-1,-1),padding),
+                ('VALIGN',(0,0),(-1,-1),'TOP'),
+            ]))
+        def draw(self):
+            self.canv.setFillColor(self.panel_fill)
+            self.canv.setStrokeColor(self.panel_border)
+            self.canv.roundRect(0,0,self._width,self._height,12,fill=1,stroke=1)
+            super().draw()
+    inner_width=available-24
+    def panel_metrics(rows):
+        # La tabla interior deja respirar a las etiquetas y a los valores.
+        data=[[P(a,'CampSmall'),P(b,'CampSmall')] for a,b in rows]
+        t=Table(data,colWidths=[inner_width*.54,inner_width*.46],hAlign='LEFT')
+        t.setStyle(TableStyle([
+            ('ROWBACKGROUNDS',(0,0),(-1,-1),[colors.white,colors.HexColor('#EAF4EC')]),
+            ('VALIGN',(0,0),(-1,-1),'MIDDLE'),
+            ('LEFTPADDING',(0,0),(-1,-1),9),('RIGHTPADDING',(0,0),(-1,-1),9),
+            ('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6),
         ]))
         return t
     def chart(fig, w=available, h=235):
@@ -127,7 +156,7 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
         ax.legend(loc='upper center',bbox_to_anchor=(.5,1.48),ncol=3,fontsize=7,frameon=False)
         for spine in ax.spines.values(): spine.set_visible(False)
         fig.tight_layout()
-        return chart(fig,h=120)
+        return chart(fig,w=inner_width-8,h=120)
     def load_gauge(load, model):
         if load <= 0:
             return P('Sin datos de factor de carga.')
@@ -149,7 +178,7 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
         ax.set_title(f'Factor de carga promedio del motor | {status}',fontsize=9,color='#20592D')
         for spine in ax.spines.values(): spine.set_visible(False)
         fig.tight_layout()
-        return chart(fig,h=100)
+        return chart(fig,w=inner_width-8,h=100)
     def tech_chart(data, names, keys, title, goal):
         fig,ax=plt.subplots(figsize=(8.3,4.0))
         count=len(data)
@@ -170,19 +199,37 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
         return chart(fig,h=245)
     def header_footer(canvas, document):
         canvas.saveState()
+        # Los logos se buscan junto al script o en assets/.
+        root=Path(__file__).resolve().parent
+        for filename,xpos,maxw in [('CSC.png',42,102),('JD.png',width-42-100,100)]:
+            paths=[root/filename,root/'assets'/filename,Path.cwd()/filename,Path.cwd()/'assets'/filename]
+            path=next((p for p in paths if p.is_file()),None)
+            if path:
+                try:
+                    image=ImageReader(str(path))
+                    iw,ih=image.getSize()
+                    scale=min(maxw/iw,35/ih)
+                    dw,dh=iw*scale,ih*scale
+                    dx=xpos if filename=='CSC.png' else width-42-dw
+                    canvas.drawImage(image,dx,height-16-dh,width=dw,height=dh,mask='auto',preserveAspectRatio=True)
+                except Exception:
+                    pass
         canvas.setStrokeColor(colors.HexColor('#D7E5DA'))
-        canvas.line(42,height-37,width-42,height-37)
+        canvas.line(42,height-67,width-42,height-67)
         canvas.setFont('Helvetica-Bold',8)
         canvas.setFillColor(green)
-        canvas.drawString(42,height-29,'CONCI  |  CIERRE DE CAMPAÑA')
+        canvas.drawCentredString(width/2,height-53,'CIERRE DE CAMPAÑA')
         canvas.setFont('Helvetica',7)
         canvas.setFillColor(ink)
         canvas.drawRightString(width-42,26,f'Página {document.page}')
         canvas.drawString(42,26,'Reporte técnico | Operations Center')
         canvas.restoreState()
     story.append(P('Cierre de Campaña','CampTitle'))
-    story.append(metric_table([('Cliente / organización',cliente),
-                               ('Período analizado',f'{fecha_inicio} al {fecha_fin}')]))
+    story.append(RoundedPanel([
+        P('DATOS DEL REPORTE','CampSub'),
+        panel_metrics([('Cliente / organización',cliente),
+                       ('Período analizado',f'{fecha_inicio} al {fecha_fin}')])
+    ],fill='#E8F3EA'))
     # PERFORMANCE: crece tantas páginas como requiera la cantidad de equipos.
     if performance is not None and not performance.empty:
         section('1. Performance de maquinaria')
@@ -202,14 +249,17 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
                   ('Horas de motor vida útil',f"{number(safe(r,'Horas de trabajo del motor Vida útil (h)',0)):,.1f} h"),
                   ('Emisiones de combustible',f"{number(safe(r,'Emisiones de combustible Período (kg CO2e)',0)):,.0f} kg CO2e"),
                   ('Tiempo soja / maíz',f"{number(safe(r,'Tiempo en soja (h)',0)):.1f} / {number(safe(r,'Tiempo en maíz (h)',0)):.1f} h")]
-            story.append(P(f'Equipo: {name}','CampSub'))
-            story.append(metric_table(rows))
-            story.append(Spacer(1,7))
-            story.append(P('Distribución de combustible (litros y porcentaje)','CampSub'))
-            story.append(fuel_chart(work,idle,transit))
-            story.append(Spacer(1,5))
-            story.append(load_gauge(load,model))
-            story.append(Spacer(1,10))
+            equipment_content=[
+                P(f'Equipo: {name}','CampSub'),
+                panel_metrics(rows),
+                Spacer(1,6),
+                P('Distribución de combustible (litros y porcentaje)','CampSub'),
+                fuel_chart(work,idle,transit),
+                Spacer(1,4),
+                load_gauge(load,model),
+            ]
+            story.append(RoundedPanel(equipment_content,fill='#F2F7F3'))
+            story.append(Spacer(1,12))
         note('performance')
         # Page 2 begins with technology bar charts after however many equipment pages.
         story.append(PageBreak())
@@ -233,8 +283,17 @@ def generar_pdf_cierre(cliente, fecha_inicio, fecha_fin, performance,
             story.append(PageBreak())
         section('3. Calidad de registro')
         avg=sum(calidad.values())/len(calidad)
-        story.append(P(f'Calidad digital general: {avg:.1f}%','CampSub'))
-        story.append(metric_table([(k,f'{v:.1f}%') for k,v in calidad.items()]))
+        status_color=('#E3F3E7' if avg>=85 else '#FFF5D9' if avg>=70 else '#FCEAE8')
+        story.append(RoundedPanel([
+            P('CALIDAD DIGITAL GENERAL','CampSub'),
+            P(f'{avg:.1f}%','CampTitle'),
+            P('Nivel de cumplimiento de los registros digitales.'),
+        ],fill=status_color))
+        story.append(Spacer(1,10))
+        story.append(RoundedPanel([
+            P('DESGLOSE DE INDICADORES','CampSub'),
+            panel_metrics([(k,f'{v:.1f}%') for k,v in calidad.items()]),
+        ],fill='#EDF4F9',border='#D5E4F0'))
         story.append(Spacer(1,12))
         story.append(bars('Cumplimiento por indicador',list(calidad),list(calidad.values()),
                           'Porcentaje (%)',horizontal=True,h=235))
